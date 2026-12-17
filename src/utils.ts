@@ -37,22 +37,90 @@ export function formatJid(phone: string): string {
     return clean.includes('@') ? clean : `${clean}@s.whatsapp.net`;
 }
 
+/** Erro lançado quando nenhuma variação do número existe no WhatsApp. */
+export class WhatsAppNumberNotFoundError extends Error {
+    constructor(public phone: string, public tried: string[]) {
+        super(`Número ${phone} não encontrado no WhatsApp (testado: ${tried.join(', ')})`);
+        this.name = 'WhatsAppNumberNotFoundError';
+    }
+}
+
 /**
- * Resolve o JID absolutamente correto usando o onWhatsApp do Baileys se possível,
- * caindo de volta para o JID formatado caso falhe ou o bot não esteja conectado.
+ * Gera as variações de número a testar no WhatsApp, na ordem de preferência.
+ *
+ * Celulares brasileiros podem estar registrados com ou sem o 9º dígito,
+ * dependendo de quando a conta foi criada — e isso não dá para saber pelo DDD.
+ * Ex.: +55 48 93381-8601 está registrado COM o 9; contas antigas de DDD >= 31
+ * costumam estar SEM. Por isso testamos as duas formas.
  */
-export async function resolveJid(sock: any, phone: string): Promise<string> {
+export function jidCandidates(phone: string): string[] {
+    if (!phone) return [];
+    // Já é um JID especial (grupo, lid etc.) — não mexe
+    if (phone.includes('@') && !phone.endsWith('@s.whatsapp.net')) return [phone];
+
+    let clean = phone.replace(/@s\.whatsapp\.net$/, '').replace(/\D/g, '');
+    if (!clean) return [];
+
+    // DDD + número sem DDI (10 ou 11 dígitos) => Brasil
+    if (clean.length === 10 || clean.length === 11) clean = '55' + clean;
+
+    const candidates = [clean];
+
+    if (clean.startsWith('55')) {
+        const ddd = clean.substring(2, 4);
+        const local = clean.substring(4);
+        if (local.length === 9 && local.startsWith('9')) {
+            // Celular com 9 -> também testa sem o 9
+            candidates.push(`55${ddd}${local.substring(1)}`);
+        } else if (local.length === 8 && /^[6-9]/.test(local)) {
+            // Celular antigo de 8 dígitos -> também testa com o 9
+            candidates.push(`55${ddd}9${local}`);
+        }
+        // Fixo (8 dígitos começando em 2-5) fica só como está
+    }
+
+    return candidates.map(c => `${c}@s.whatsapp.net`);
+}
+
+/**
+ * Resolve o JID correto consultando o WhatsApp (onWhatsApp) para cada variação
+ * do número (com e sem o 9º dígito) e retornando a primeira que existir.
+ *
+ * - strict = true: se o WhatsApp responder que NENHUMA variação existe, lança
+ *   WhatsAppNumberNotFoundError em vez de enviar para um número inexistente
+ *   (o Baileys não dá erro nesse caso e a mensagem simplesmente some).
+ * - Se a consulta falhar (rede/bot desconectado), cai no formatJid antigo.
+ */
+export async function resolveJid(sock: any, phone: string, opts: { strict?: boolean } = {}): Promise<string> {
     const fallback = formatJid(phone);
     if (!sock) return fallback;
-    
-    try {
-        const resolved = await sock.onWhatsApp(fallback);
-        if (resolved && resolved.length > 0 && resolved[0].exists) {
-            return resolved[0].jid;
+
+    const candidates = jidCandidates(phone);
+    if (candidates.length === 1 && !candidates[0].endsWith('@s.whatsapp.net')) return candidates[0];
+
+    let checked = 0;
+    for (const candidate of candidates) {
+        try {
+            const resolved = await sock.onWhatsApp(candidate);
+            checked++;
+            const hit = resolved?.find((r: any) => r?.exists);
+            if (hit?.jid) {
+                if (candidate !== candidates[0]) {
+                    console.log(`[JID Resolver] ${phone} encontrado na variação ${hit.jid}`);
+                }
+                return hit.jid;
+            }
+        } catch (err: any) {
+            console.warn(`[JID Resolver] Falha ao consultar ${candidate} via onWhatsApp:`, err.message || err);
         }
-    } catch (err: any) {
-        console.warn(`[JID Resolver] Falha ao resolver JID via onWhatsApp para ${phone}:`, err.message || err);
     }
+
+    // Todas as variações foram consultadas e nenhuma existe no WhatsApp
+    if (checked === candidates.length && checked > 0) {
+        console.warn(`[JID Resolver] ${phone} não existe no WhatsApp (testado: ${candidates.join(', ')})`);
+        if (opts.strict) throw new WhatsAppNumberNotFoundError(phone, candidates);
+    }
+
     return fallback;
 }
 

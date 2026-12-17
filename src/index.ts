@@ -15,7 +15,7 @@ import { createPaymentClients } from './payments-factory.js';
 import { loadInstanceConfig, loadConfigFromDb } from './config.js';
 import type { InstanceConfig } from './config.js';
 import { startReminders } from './reminders.js';
-import { SEPARATOR, formatMsg, formatJid, resolveJid } from './utils.js';
+import { SEPARATOR, formatMsg, formatJid, resolveJid, WhatsAppNumberNotFoundError } from './utils.js';
 import { generateAnamnesisPDF, uploadAnamnesis } from './pdf-service.js';
 
 // Pega o argumento (caminho JSON ou slug do banco)
@@ -95,7 +95,7 @@ app.post('/webhook/notificacao', authMiddleware, async (req: any, res: any) => {
 
         if (globalSock) {
             // Resolve o JID dinamicamente ou com fallback inteligente para DDI/DDD brasileiro
-            const jid = await resolveJid(globalSock, numero);
+            const jid = await resolveJid(globalSock, numero, { strict: true });
             console.log(`[📨 ${config.id}] Enviando webhook para JID resolvido: ${jid}`);
             
             if (globalSock.sendWithTyping) {
@@ -109,6 +109,9 @@ app.post('/webhook/notificacao', authMiddleware, async (req: any, res: any) => {
         }
     } catch (err: any) {
         console.error(`[📨 ${config.id}] Erro no webhook/notificacao:`, err.message || err);
+        if (err instanceof WhatsAppNumberNotFoundError) {
+            return res.status(422).json({ erro: err.message, codigo: 'NUMERO_SEM_WHATSAPP' });
+        }
         res.status(500).json({ erro: err.message });
     }
 });
@@ -1773,7 +1776,7 @@ setInterval(async () => {
             .order('created_at', { ascending: true }).limit(5);
         for (const msg of msgs || []) {
             try {
-                const jid = await resolveJid(globalSock, msg.numero);
+                const jid = await resolveJid(globalSock, msg.numero, { strict: true });
                 if ((globalSock as any).sendWithTyping) {
                     await (globalSock as any).sendWithTyping(jid, { text: msg.mensagem });
                 } else {

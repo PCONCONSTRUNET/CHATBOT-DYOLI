@@ -234,7 +234,7 @@ export function startReminders(
 
     const sendWhatsApp = async (jid: string, text: string) => {
         if (sock?.user) {
-            const resolvedJid = await resolveJid(sock, jid);
+            const resolvedJid = await resolveJid(sock, jid, { strict: true });
             if ((sock as any).sendWithTyping) {
                 await (sock as any).sendWithTyping(resolvedJid, { text: text });
             } else {
